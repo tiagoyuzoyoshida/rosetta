@@ -1,0 +1,72 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - asset: rosetta-linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - asset: rosetta-linux-aarch64
+            os: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+          - asset: rosetta-macos
+            os: macos-latest
+            target: aarch64-apple-darwin
+            also: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the tag matches Cargo.toml
+        run: |
+          grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml || {
+            echo "::error::tag $GITHUB_REF_NAME does not match the version in Cargo.toml"
+            exit 1
+          }
+      - name: Add target
+        run: rustup target add ${{ matrix.target }} ${{ matrix.also }}
+      - name: Test
+        if: matrix.asset != 'rosetta-linux-aarch64'
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Build extra target
+        if: matrix.also
+        run: cargo build --release --locked --target ${{ matrix.also }}
+      - name: Name asset
+        if: "!matrix.also"
+        run: cp target/${{ matrix.target }}/release/rosetta ${{ matrix.asset }}
+      - name: Name macOS assets
+        if: matrix.also
+        run: |
+          cp target/aarch64-apple-darwin/release/rosetta rosetta-macos-aarch64
+          cp target/x86_64-apple-darwin/release/rosetta rosetta-macos-x86_64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
